@@ -33,13 +33,27 @@ plugins:
           if path:sub(1, 5) == "/api/" then
             kong.service.request.set_path(path:sub(5))
           end
-
-  # Id de correlación para logs y mensajes (los servicios lo leen y lo propagan en el sobre de RabbitMQ).
-  - name: correlation-id
-    config:
-      header_name: X-Correlation-ID
-      generator: uuid
-      echo_downstream: true
+        # Id de correlación para logs y mensajes (los servicios lo leen y lo propagan en el sobre de
+        # RabbitMQ). Se acepta el del cliente solo si es un UUID: antes cualquier texto llegaba tal cual a
+        # los logs y a los sobres. Si no lo es (o no viene), Kong pone uno nuevo.
+        - |
+          local hex = "%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x"
+          local cid = kong.request.get_header("X-Correlation-ID")
+          if type(cid) ~= "string" or not cid:match("^" .. hex .. "$") then
+            local b = {}
+            for i = 1, 16 do b[i] = math.random(0, 255) end
+            b[7] = (b[7] % 16) + 64
+            b[9] = (b[9] % 64) + 128
+            cid = string.format("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+              b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[16])
+          end
+          kong.service.request.set_header("X-Correlation-ID", cid)
+          kong.ctx.shared.correlation_id = cid
+      header_filter:
+        - |
+          if kong.ctx.shared.correlation_id then
+            kong.response.set_header("X-Correlation-ID", kong.ctx.shared.correlation_id)
+          end
 
   - name: prometheus
     config:
@@ -94,10 +108,12 @@ services:
     connect_timeout: 5000
     read_timeout: 15000
     routes:
-      # Público: register, login, google, refresh, logout. Límite estricto por IP contra fuerza bruta
-      # (auth-service además bloquea la cuenta tras 5 intentos fallidos).
+      # Público: register, login, google, refresh, logout, con rutas exactas. Antes era el prefijo /api/auth y
+      # cualquier POST bajo él (por ejemplo /api/authX o /api/auth;x/admin) llegaba al servicio sin JWT; ahora
+      # lo protegía solo Spring. Límite estricto por IP contra fuerza bruta (auth-service además bloquea la
+      # cuenta tras 5 intentos fallidos).
       - name: auth-public
-        paths: [/api/auth]
+        paths: ["~/api/auth/(register|login|google|refresh|logout)$"]
         methods: [POST, OPTIONS]
         strip_path: false
         plugins:
