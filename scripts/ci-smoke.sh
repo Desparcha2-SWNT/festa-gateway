@@ -47,6 +47,19 @@ case "$c" in 502|503|504) ok "JWT válido pasa el gateway (servicio ausente → 
 c=$(code -X POST "$GW/api/auth/login" -H 'content-type: application/json' -d '{}')
 case "$c" in 502|503|504) ok "ruta pública /api/auth/login no pide JWT (→ $c)";; *) ko "ruta pública → $c (esperado 502/503/504)";; esac
 
+for p in /api/authX /api/auth/me/x /api/auth/admin/accounts; do
+  c=$(code -X POST "$GW$p" -H 'content-type: application/json' -d '{}')
+  [ "$c" = 401 ] || [ "$c" = 404 ] && ok "POST $p no es público (→ $c)" || ko "POST $p sin JWT → $c (esperado 401/404)"
+done
+
+c=$(code "$GW/api/events" -H 'X-Correlation-ID: <script>no-es-un-uuid')
+cid=$(grep -i '^X-Correlation-ID:' "$TMP/headers" | tr -d '\r' | awk '{print $2}')
+echo "$cid" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' \
+  && ok "X-Correlation-ID que no es UUID se reemplaza ($cid)" || ko "X-Correlation-ID del cliente → '$cid'"
+good=3f2b6c1e-8d4a-4f7e-9b2c-1a0d5e6f7a8b
+code "$GW/api/events" -H "X-Correlation-ID: $good" >/dev/null
+grep -qi "^X-Correlation-ID: $good" "$TMP/headers" && ok "X-Correlation-ID UUID del cliente se conserva" || ko "se perdió el X-Correlation-ID válido"
+
 for p in /health /metrics /api/health; do
   c=$(code --path-as-is "$GW$p")
   case "$c" in 401|404|405) ;; *) ko "$p expuesto al público ($c)";; esac
